@@ -14,8 +14,8 @@ Référence : [TP MPI PMV.pdf](file:///c:/Users/yassi/Desktop/02_Academic/TP-par
 | Critère | Cas 1 : Blocs de lignes ([pmv_lignes.c](file:///c:/Users/yassi/Desktop/02_Academic/TP-parallel-MPI/03-tp-pmv/cas1_lignes/pmv_lignes.c)) | Cas 2 : Blocs de colonnes ([pmv_colonnes.c](file:///c:/Users/yassi/Desktop/02_Academic/TP-parallel-MPI/03-tp-pmv/cas2_colonnes/pmv_colonnes.c)) |
 |---|---|---|
 | **Distribution de $X$** | `MPI_Bcast(X, N, ...)` vers tous les rangs | `MPI_Bcast(X, N, ...)` vers tous les rangs |
-| **Distribution de $A$** | `MPI_Scatterv(A, ...)` (`rows * N` entiers contigus) | `MPI_Scatterv(AT, ...)` (`cols * N` entiers contigus via $A^T$) |
-| **Calcul local** | `local_Y[i]` = produit scalaire ligne $i$ par $X$ | `local_Y[0..N-1] += col_j * X[col_start + j]` |
+| **Distribution de $A$** | `MPI_Scatterv(A, ...)` (`rows * N` entiers contigus en 1 appel) | `N` appels `MPI_Scatterv(A + i*N, ...)` (ligne par ligne, sans transposer) |
+| **Calcul local** | `local_Y[i]` = produit scalaire ligne $i$ par $X$ | `local_Y[i]` = somme partielle sur `local_cols` colonnes de la ligne $i$ |
 | **Assemblage de $Y$** | `MPI_Gatherv(local_Y, ...)` (tranches disjointes) | `MPI_Reduce(local_Y, Y_par, N, ..., MPI_SUM, 0)` |
 | **Volume assemblé** | $N$ entiers au total (1 fois $Y$) | $P \times N$ entiers réduits vers rang 0 |
 | **Validité pour tout $P$** | Oui ($\text{base} = N/P$, `+1` sur `reste` premiers rangs) | Oui ($\text{base} = N/P$, `+1` sur `reste` premiers rangs) |
@@ -26,16 +26,17 @@ flowchart LR
         A1["P0 : A (row-major) + X"] -->|"Bcast(X) + Scatterv(A)"| W1["Chaque rang : local_rows lignes"]
         W1 -->|"Calcul local_Y[local_rows]"| G1["MPI_Gatherv -> Y_par sur P0"]
     end
-    subgraph Cas2["Cas 2 : Blocs de colonnes"]
-        A2["P0 : AT (colonnes contiguës) + X"] -->|"Bcast(X) + Scatterv(AT)"| W2["Chaque rang : local_cols colonnes"]
-        W2 -->|"Accumulation local_Y[N]"| R2["MPI_Reduce(MPI_SUM) -> Y_par sur P0"]
+    subgraph Cas2["Cas 2 : Blocs de colonnes (sans transposition)"]
+        A2["P0 : A (row-major) + X"] -->|"Bcast(X) + N x Scatterv(A+i*N)"| W2["Chaque rang : local_A[N x local_cols]"]
+        W2 -->|"Somme partielle local_Y[N]"| R2["MPI_Reduce(MPI_SUM) -> Y_par sur P0"]
     end
 ```
 
-### Pourquoi transposer $A$ en $A^T$ dans le Cas 2 ?
+### Pourquoi ne pas transposer $A$ dans le Cas 2 ?
 - En C, une matrice 2D stockée par lignes (`row-major`) a ses **lignes** contiguës en mémoire, pas ses **colonnes**.
-- Sans recourir à des types dérivés MPI non vus en détail dans le cours (`MPI_Type_vector`), stocker $A^T[j \cdot N + i] = A[i \cdot N + j]$ sur le maître rend chaque bloc de colonnes **contigu en mémoire**.
-- Bonus performance : la boucle interne `for (i = 0; i < N; i++) local_Y[i] += local_AT[j * N + i] * xj;` parcourt mémoire et vecteur `local_Y` **séquentiellement** (excellente localité spatiale de cache L1/L2).
+- Transposer $A$ en $A^T$ avant le chronomètre masquerait le coût réel d'une découpe par colonnes sur une matrice stockée par lignes.
+- Sans transposition ni type dérivé hors cours, on distribue chaque ligne `i` via `MPI_Scatterv(A + i * N, col_counts, col_displs, ...)` : dans une même ligne, les `col_counts[r]` éléments d'un bloc de colonnes sont contigus.
+- Cette approche simple montre honnêtement pourquoi le **Cas 1 (lignes)** est meilleur en C : 1 seul `MPI_Scatterv` + `MPI_Gatherv` ($N$ entiers) contre $N$ appels `MPI_Scatterv` + `MPI_Reduce` ($P \times N$ entiers).
 
 ---
 
@@ -101,6 +102,6 @@ Mesures obtenues sur cette machine (Intel Core i7-13650HX, MS-MPI, médiane de 3
 
 - **Complexité vs Volume de communication** : un algorithme en $O(N^2)$ comme $A \times X$ qui distribue $N^2$ données depuis un maître a un ratio calcul/communication constant en $O(1)$ ; c'est pourquoi en vrai HPC on génère souvent les blocs localement (ou on réutilise $A$ sur plusieurs itérations) au lieu de la distribuer à chaque fois.
 - **Loi d'Amdahl en pratique** : dès qu'une étape séquentielle ou de communication centrale (`Scatterv` depuis `rank 0`) prend autant de temps que le calcul séquentiel, le speedup plafond s'effondre même quand $P$ augmente.
-- **Contiguïté mémoire** : en C, `row-major` favorise la partition par lignes ; pour une partition par colonnes sans types dérivés MPI, transposer en `AT` garantit à la fois un `Scatterv` en un seul appel et des accès cache séquentiels.
+- **Contiguïté mémoire** : en C, `row-major` favorise la partition par lignes (`1` seul `Scatterv`) ; pour une partition par colonnes sans transposition ni types dérivés MPI, on doit appeler `Scatterv` ligne par ligne (`N` appels), ce qui rend le Cas 2 nettement plus coûteux en latence de communication.
 - **Toujours vérifier contre le séquentiel** : comparer `Y_par[i] == Y_seq[i]` sur des cas non divisibles ($N=10, P=3$ ; $N=17, P=4$) et $N < P$ ($N=3, P=5$) attrape immédiatement les erreurs de `counts`/`displs` ou d'initialisation de `local_Y` à `0`.
 

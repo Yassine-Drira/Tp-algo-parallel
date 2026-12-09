@@ -11,7 +11,7 @@ Guide visuel et opérationnel centré sur la **logique MPI**, les **paramètres 
 | `MPI_Init` / `MPI_Finalize` | Démarre / ferme l'environnement MPI | Tous les rangs | TP02, TP03 |
 | `MPI_Comm_size` / `MPI_Comm_rank` | Lit $P$ (`size`) et l'ID du processus (`rank`) | Tous les rangs | TP02, TP03 |
 | `MPI_Bcast` | Copie la **même** donnée du `root` vers tous | `root` $\to$ Tous | TP02 (`facteur`), TP03 (`N`, `X`) |
-| `MPI_Scatterv` | Découpe un tableau en tranches **inégales** | `root` $\to$ Tous | TP02 (`A`), TP03 (`A` / `AT`) |
+| `MPI_Scatterv` | Découpe un tableau en tranches **inégales** | `root` $\to$ Tous | TP02 (`A`), TP03 (`A`) |
 | `MPI_Gatherv` | Réassemble des tranches **inégales** sur `root` | Tous $\to$ `root` | TP02 (`res`), TP03 Cas 1 (`Y_par`) |
 | `MPI_Reduce` | Agrège (ex. `MPI_SUM`) les valeurs de tous sur `root` | Tous $\to$ `root` | TP02 (`local_sum`), TP03 Cas 2 (`local_Y`) |
 | `MPI_Barrier` / `MPI_Wtime` | Synchronise les rangs / chronomètre haute précision | Tous | TP03 (mesure `T_par` / `T_seq`) |
@@ -83,7 +83,7 @@ $$\text{base} = \lfloor 10/4 \rfloor = 2, \qquad \text{reste} = 10 \bmod 4 = 2$$
 if (rank == 0) N = (argc > 1) ? atoi(argv[1]) : 1000;
 MPI_Bcast(&N, 1, MPI_INT, 0, MPI_COMM_WORLD);
 ```
-* **Pourquoi `Bcast(&N)` ?** Seul le rang 0 lit la taille `N` (selon le patron maître), puis tous les rangs en ont besoin pour allouer `X[N]`, calculer `counts`/`displs` et dimensionner `local_A` / `local_AT` / `local_Y`.
+* **Pourquoi `Bcast(&N)` ?** Seul le rang 0 lit la taille `N` (selon le patron maître), puis tous les rangs en ont besoin pour allouer `X[N]`, calculer `counts`/`displs` et dimensionner `local_A` / `local_Y`.
 
 ---
 
@@ -109,18 +109,18 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    R0["Rank 0 : transpose A -> AT(NxN)"] -->|"MPI_Scatterv(AT, cols*N)"| LOC["Chaque rang : local_AT[local_cols x N]"]
+    R0["Rank 0 : A(NxN, row-major)"] -->|"N x MPI_Scatterv(A+i*N, col_counts)"| LOC["Chaque rang : local_A[N x local_cols]"]
     R02["Rank 0 : X(N)"] -->|"MPI_Bcast(X, N)"| ALL["Tous : copie complete de X"]
-    LOC --> COMP["local_Y[0..N-1] += col_j * X[col_start+j]"]
+    LOC --> COMP["local_Y[i] = sum_j local_A[i,j] * X[col_start+j]"]
     ALL --> COMP
     COMP -->|"MPI_Reduce(local_Y -> Y_par, MPI_SUM, 0)"| Y["Rank 0 : Y_par = sum(local_Y)"]
 ```
 
-* **Pourquoi transposer `A` en `AT` sur le rang 0 ?**
-  * En C (*row-major*), une colonne `A[*][j]` est **non contiguë** en mémoire (saut de `N` entiers).
-  * Stocker `AT[j * N + i] = A[i * N + j]` rend chaque bloc de `cols` colonnes **contigu** (`cols * N` entiers), ce qui permet un seul `MPI_Scatterv` sans type dérivé MPI (`MPI_Type_vector` hors cours) et rend la boucle interne séquentielle en cache.
-* **Pourquoi `calloc(N, sizeof(int))` et `MPI_Reduce` ?**
-  * Chaque rang ne possède que quelques colonnes : il calcule un **vecteur partiel complet de taille $N$** (`local_Y[0..N-1]`), initialisé à `0` par `calloc`.
+* **Pourquoi distribuer `A` ligne par ligne sans transposer ?**
+  * En C (*row-major*), une colonne `A[*][j]` est **non contiguë** en mémoire, mais dans une ligne `i`, les `local_cols` colonnes d'un rang sont contiguës.
+  * On évite toute transposition artificielle (`AT`) qui masquerait le vrai coût de la découpe par colonnes, et on n'utilise que `MPI_Scatterv` vu en cours (une boucle `for (i = 0; i < N; i++)`).
+* **Pourquoi `local_Y[N]` et `MPI_Reduce` ?**
+  * Chaque rang ne possède que quelques colonnes : il calcule un **vecteur partiel complet de taille $N$** (`local_Y[0..N-1]`).
   * Chaque rang contribue à **toutes** les lignes de $Y$ : il faut donc **additionner** les vecteurs partiels via `MPI_Reduce(local_Y, Y_par, N, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD)` (et non `Gatherv`).
 
 ---
@@ -129,9 +129,9 @@ flowchart LR
 
 | Critère | Cas 1 (Lignes) | Cas 2 (Colonnes) |
 |---|---|---|
-| Contiguïté en C | Native (*row-major*) | Via transposition `AT` sur `rank 0` |
-| Mémoire sur `rank 0` | `A` ($N^2$) | `A` + `AT` ($2 N^2$) |
-| Distribution | `Bcast(X)` + `Scatterv(A)` | `Bcast(X)` + `Scatterv(AT)` |
+| Contiguïté en C | Native (*row-major*) | Ligne par ligne (sans transposition) |
+| Mémoire sur `rank 0` | `A` ($N^2$) | `A` ($N^2$) |
+| Distribution | `Bcast(X)` + `1 x Scatterv(A)` | `Bcast(X)` + `N x Scatterv(A + i*N)` |
 | Assemblage | `MPI_Gatherv` ($N$ entiers au total) | `MPI_Reduce(MPI_SUM)` ($P \times N$ entiers réduits) |
 | Chronométrage | `MPI_Barrier` + `MPI_Wtime()` | `MPI_Barrier` + `MPI_Wtime()` |
 

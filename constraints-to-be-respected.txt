@@ -1,0 +1,17 @@
+-professeur said do not let ai use any none studied commands from course u should use only what is mentioned in course 
+
+-do not add non demanded features or unneeded conditions a solution if realizable under 20 codes shouldn't be on 50 lines as emple keep it in the human answer scope make it simple clear and super easy to explain and of functional 
+
+-do not overcomplicate things eep it clearly useful and simple 
+
+-no overeninnering is demanded 
+
+-no hallucination is expected 
+
+-an explication .md with visual expected for each tp 
+
+-top organized repo each tp is under seprate folder and its solution too 
+
+-be smart be pro 
+
+-student they are allowed to use ai tools but ai should explain to them what they should have meanred what skills they should be taught we are studying mpi so hwat to keep in mind and what enginners knowledge should i gain 

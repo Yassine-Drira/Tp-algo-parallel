@@ -73,8 +73,6 @@ def _annotate_pair(ax, xs, ys1, ys2, color1, color2):
 
 def plot_curves(rows):
     plt.rcParams.update({"font.size": 9.5, "axes.grid": True, "grid.alpha": 0.3})
-    y_min, y_max = 0.25, 0.43
-    yticks = [round(y_min + 0.02 * i, 2) for i in range(10)]  # 0.25 -> 0.43
 
     configs = [
         {
@@ -116,14 +114,13 @@ def plot_curves(rows):
                         interpolate=True, color="#d62728", alpha=0.14, label="Avantage Cas 2")
         _annotate_pair(ax, xs, ys1, ys2, "#1f77b4", "#d62728")
 
-        ax.set_title(cfg["title"], fontweight="bold")
+        ax.set_title(f"{cfg['title']}\n(Correlation r(Cas1, Cas2) = {r_corr:.2f} | Seuil S = 1.0 hors echelle)",
+                     fontweight="bold", fontsize=10.5)
         ax.set_ylabel("Acceleration S = T_seq / T_par")
-        ax.set_yticks(yticks)
-        ax.set_ylim(y_min, y_max)
+        y_lo = max(0.0, min(ys1 + ys2) - 0.05)
+        y_hi = max(ys1 + ys2) + 0.12
+        ax.set_ylim(y_lo, y_hi)
         ax.legend(loc="upper left", ncol=2, fontsize=8.5, frameon=True)
-        ax.text(0.99, 0.05, f"Correlation r(Cas1, Cas2) = {r_corr:.2f} | Seuil S = 1.0 hors echelle",
-                transform=ax.transAxes, ha="right", va="bottom", fontsize=8.5,
-                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", alpha=0.85, edgecolor="#cccccc"))
 
         bar_w = (max(xs) - min(xs)) * 0.045
         bar_colors = ["#1f77b4" if d >= 0 else "#d62728" for d in diffs]
@@ -135,7 +132,9 @@ def plot_curves(rows):
                           color="#1f77b4" if d >= 0 else "#d62728", fontweight="bold")
         ax_d.set_ylabel("Ecart ΔS\n(Cas1 - Cas2)")
         ax_d.set_xlabel(cfg["xlabel"])
-        ax_d.set_ylim(-0.025, 0.075)
+        d_min, d_max = min(0.0, min(diffs)), max(0.0, max(diffs))
+        pad = max(0.02, (d_max - d_min) * 0.25)
+        ax_d.set_ylim(d_min - pad * 0.75, d_max + pad * 1.1)
         if cfg["x_key"] == "P":
             ax_d.set_xticks(P_VALUES)
         else:
